@@ -47,7 +47,7 @@ def parse(header: str) -> tuple[int, list[str]]:
     signatures: list[str] = []
     for part in header.split(","):
         key, _, value = part.strip().partition("=")
-        if key == "t" and value.isdigit():
+        if key == "t" and value.isdecimal():
             timestamp = int(value)
         elif key == "v1" and value:
             signatures.append(value)
@@ -72,6 +72,7 @@ def verify(
     if abs(current - timestamp) > tolerance_seconds:
         raise SignatureError("Firma fuera de la ventana de tiempo permitida")
     expected = compute(secret, timestamp, body)
-    if not any(hmac.compare_digest(expected, candidate) for candidate in signatures):
+    # En bytes: con un str no ASCII (lo controla el cliente) compare_digest lanza TypeError.
+    if not any(hmac.compare_digest(expected.encode(), s.encode()) for s in signatures):
         raise SignatureError("Firma no válida")
     return timestamp

@@ -82,3 +82,9 @@ def test_subscription_event_validation() -> None:
         SubscriptionCreate(name="x", url="https://hooks.example.com", events=["run.borrado"])
     with pytest.raises(ValidationError):
         SubscriptionCreate(name="x", url="https://hooks.example.com", events=["ping"])
+
+
+@pytest.mark.parametrize("header", ["t=1000,v1=\xe9", "t=\xb2,v1=aa"])
+def test_non_ascii_header_is_rejected_not_an_error(header: str) -> None:
+    with pytest.raises(signing.SignatureError):
+        signing.verify(header, "secreto", b"{}", tolerance_seconds=300, now=1000)
