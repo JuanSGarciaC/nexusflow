@@ -123,6 +123,7 @@ def test_parse_retry_after() -> None:
     assert parse_retry_after("7") == 7.0
     assert parse_retry_after(None) is None
     assert parse_retry_after("basura") is None
+    assert parse_retry_after("Thu, 01 Jan 2026 00:01:00 -0000") == 0.0
     future = (utcnow() + timedelta(seconds=30)).strftime("%a, %d %b %Y %H:%M:%S GMT")
     assert 25 <= (parse_retry_after(future) or 0) <= 31
 
