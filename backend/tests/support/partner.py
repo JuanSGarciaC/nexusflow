@@ -130,6 +130,19 @@ async def echo(request: Request) -> Response:
     )
 
 
+async def bad_gzip(request: Request) -> Response:
+    return Response(b"no es gzip", headers={"Content-Encoding": "gzip"})
+
+
+async def raw_json(request: Request) -> Response:
+    """Devuelve el cuerpo recibido tal cual, declarado como JSON."""
+    return Response(await request.body(), media_type="application/json")
+
+
+async def odd_json(request: Request) -> Response:
+    return Response(rb'{"nota":"a\u0000b"}', media_type="application/json")
+
+
 async def receiver(request: Request) -> Response:
     """Receptor de webhooks: verifica la firma como lo haría un sistema real."""
     from nexusflow.webhooks import signing
@@ -167,6 +180,9 @@ app = Starlette(
         Route("/big", big),
         Route("/status/{code:int}", status, methods=["GET", "POST"]),
         Route("/echo", echo, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
+        Route("/bad-gzip", bad_gzip),
+        Route("/raw-json", raw_json, methods=["POST"]),
+        Route("/odd-json", odd_json),
         Route("/receiver", receiver, methods=["POST"]),
     ]
 )

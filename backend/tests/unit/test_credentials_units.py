@@ -145,3 +145,18 @@ def test_redact_nested_values() -> None:
         "ok": True,
     }
     assert _redact(output, []) is output
+
+
+@pytest.mark.parametrize("value", ["token\n", " token", "tok\ten", "contraseña", "tok\x00en"])
+def test_secret_that_cannot_travel_in_a_header_is_rejected(value: str) -> None:
+    for credential_type, secret in (
+        (CredentialType.BEARER_TOKEN, {"token": value}),
+        (CredentialType.API_KEY_HEADER, {"value": value}),
+    ):
+        with pytest.raises(ValidationError, match="ASCII"):
+            parse_secret(credential_type, secret)
+
+
+def test_header_name_must_be_ascii() -> None:
+    with pytest.raises(ValidationError, match="cabecera"):
+        parse_secret(CredentialType.API_KEY_HEADER, {"header_name": "X-Añadida", "value": "v"})

@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import base64
 from enum import StrEnum
-from typing import Any, ClassVar, Protocol
+from typing import Annotated, Any, ClassVar, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
 class CredentialType(StrEnum):
@@ -24,18 +24,29 @@ class _Secret(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _header_value(secret: SecretStr) -> SecretStr:
+    """El valor viaja tal cual en una cabecera; un salto de línea pegado al copiarlo, no."""
+    value = secret.get_secret_value()
+    if not (value.isascii() and value.isprintable()) or value != value.strip():
+        raise ValueError("Solo admite caracteres ASCII, sin espacios al borde ni saltos de línea")
+    return secret
+
+
+HeaderSecret = Annotated[SecretStr, AfterValidator(_header_value)]
+
+
 class BearerSecret(_Secret):
-    token: SecretStr = Field(min_length=1, max_length=4096)
+    token: HeaderSecret = Field(min_length=1, max_length=4096)
 
 
 class ApiKeySecret(_Secret):
     header_name: str = Field(default="X-API-Key", min_length=1, max_length=100)
-    value: SecretStr = Field(min_length=1, max_length=4096)
+    value: HeaderSecret = Field(min_length=1, max_length=4096)
 
     @field_validator("header_name")
     @classmethod
     def _header(cls, name: str) -> str:
-        if not all(c.isalnum() or c in "-_" for c in name):
+        if not name.isascii() or not all(c.isalnum() or c in "-_" for c in name):
             raise ValueError("Nombre de cabecera no válido")
         if name.lower() in {"host", "content-length", "transfer-encoding", "cookie"}:
             raise ValueError(f"La cabecera '{name}' no se puede usar para credenciales")
