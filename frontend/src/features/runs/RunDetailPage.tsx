@@ -190,8 +190,8 @@ function RunDetail({ runId }: { runId: string }) {
     onSuccess: (created) => navigate(`/runs/${created.id}`),
   });
 
-  if (run.error) return <ErrorAlert error={run.error} />;
-  if (!run.data) return <Skeleton h={400} />;
+  // Con datos ya cargados, un fallo al refrescar no quita la página ni cierra el diálogo abierto.
+  if (!run.data) return run.error ? <ErrorAlert error={run.error} /> : <Skeleton h={400} />;
   const r = run.data;
   if (opened === null) setOpened(r.steps.filter((s) => s.status !== "succeeded").map((s) => s.id));
   const cancellable = ["pending", "running", "needs_review"].includes(r.status);
@@ -229,7 +229,7 @@ function RunDetail({ runId }: { runId: string }) {
           </>
         }
       />
-      <ErrorAlert error={cancel.error ?? rerun.error} />
+      <ErrorAlert error={cancel.error ?? rerun.error ?? run.error} />
       <Stack>
         <Card withBorder>
           <SimpleGrid cols={{ base: 2, md: 5 }}>

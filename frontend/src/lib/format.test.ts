@@ -9,6 +9,8 @@ describe("formato", () => {
     [1500, "1.50 s"],
     [45_000, "45.0 s"],
     [125_000, "2 min 5 s"],
+    [59_960, "1 min 0 s"],
+    [119_600, "2 min 0 s"],
   ])("duración %s → %s", (ms, expected) => {
     expect(formatDuration(ms)).toBe(expected);
   });

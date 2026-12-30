@@ -8,6 +8,7 @@
  * - Las renovaciones se SERIALIZAN: si varias peticiones reciben 401 a la vez, todas esperan
  *   la misma renovación. Dos renovaciones simultáneas con el mismo refresh token se
  *   interpretarían en el servidor como robo (reutilización) y cerrarían la sesión (ADR-0005).
+ *   Vale también entre pestañas, que comparten la cookie (p. ej. al restaurar el navegador).
  */
 
 type Listener = (token: string | null) => void;
@@ -32,26 +33,34 @@ export function onTokenChange(listener: Listener): () => void {
   return () => listeners.delete(listener);
 }
 
+/** Espera a que ninguna otra pestaña esté renovando. */
+async function acrossTabs(task: () => Promise<Response>): Promise<Response> {
+  // Web Locks solo existe en contextos seguros (https o localhost).
+  return "locks" in navigator ? navigator.locks.request("nexusflow-refresh", task) : task();
+}
+
 /** Renueva el access token. Concurrencia segura: una sola petición en vuelo. */
 export function refreshAccessToken(fetchImpl: typeof fetch = globalThis.fetch): Promise<string | null> {
   if (!inflight) {
     inflight = (async () => {
       try {
-        const response = await fetchImpl(REFRESH_URL, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { Accept: "application/json" },
-        });
+        const response = await acrossTabs(() =>
+          fetchImpl(REFRESH_URL, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { Accept: "application/json" },
+          }),
+        );
         if (!response.ok) {
-          setAccessToken(null);
+          // Un 429 o un 5xx es temporal: la cookie sigue valiendo y no hay que echar al usuario.
+          if (response.status < 500 && response.status !== 429) setAccessToken(null);
           return null;
         }
         const body = (await response.json()) as { access_token: string };
         setAccessToken(body.access_token);
         return body.access_token;
       } catch {
-        setAccessToken(null);
-        return null;
+        return null; // sin red: también es temporal
       } finally {
         inflight = null;
       }

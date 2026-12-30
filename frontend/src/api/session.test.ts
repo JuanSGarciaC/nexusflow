@@ -30,6 +30,45 @@ describe("sesión del navegador", () => {
     expect(getAccessToken()).toBeNull();
   });
 
+  it.each([
+    ["un 503", async () => response(503)],
+    ["un 429", async () => response(429)],
+    ["un corte de red", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("%s al renovar no cierra la sesión", async (_name, reply) => {
+    setAccessToken("viejo");
+    expect(await refreshAccessToken(vi.fn(reply) as unknown as typeof fetch)).toBeNull();
+    // La cookie sigue siendo válida: la siguiente petición lo vuelve a intentar.
+    expect(getAccessToken()).toBe("viejo");
+  });
+
+  it("dos pestañas no renuevan a la vez", async () => {
+    // Web Locks es común a todas las pestañas; jsdom no lo trae. Aquí, una cola.
+    let queue: Promise<unknown> = Promise.resolve();
+    const request = (_name: string, task: () => Promise<unknown>) => (queue = queue.then(task));
+    Object.defineProperty(navigator, "locks", { value: { request }, configurable: true });
+    try {
+      let active = 0;
+      let peak = 0;
+      const fetchMock = vi.fn(async () => {
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active--;
+        return response(200, { access_token: "nuevo" });
+      });
+      // Cada pestaña tiene su propia copia del módulo.
+      vi.resetModules();
+      const otherTab = await import("./session");
+      await Promise.all([
+        refreshAccessToken(fetchMock as unknown as typeof fetch),
+        otherTab.refreshAccessToken(fetchMock as unknown as typeof fetch),
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(peak).toBe(1);
+    } finally {
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  });
+
   it("ante un 401 renueva una vez y repite la petición con el token nuevo", async () => {
     setAccessToken("caducado");
     const seen: (string | null)[] = [];

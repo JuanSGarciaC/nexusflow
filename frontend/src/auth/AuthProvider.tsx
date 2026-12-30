@@ -71,13 +71,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    try {
-      await api.POST("/api/v1/auth/logout");
-    } finally {
-      setAccessToken(null);
-      queryClient.clear();
-      setState({ status: "anonymous" });
-    }
+    // Si falla, la cookie sigue activa y al recargar se volvería a entrar: no se aparenta que salió.
+    await unwrap(api.POST("/api/v1/auth/logout"));
+    setAccessToken(null);
+    queryClient.clear();
+    setState({ status: "anonymous" });
   }, [queryClient]);
 
   const can = useCallback(

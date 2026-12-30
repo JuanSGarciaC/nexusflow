@@ -99,6 +99,21 @@ describe("autenticación", () => {
     const me = api.calls.find((c) => c.path === "/api/v1/users/me");
     expect(me?.auth).toBe("Bearer tok");
   });
+
+  it("si el servidor no cierra la sesión, lo dice en vez de aparentar que salió", async () => {
+    let down = true;
+    loggedInAs(ADMIN_ME, {
+      "POST /api/v1/auth/logout": () =>
+        down ? json({ title: "Servicio no disponible", status: 503 }, 503) : new Response(null, { status: 204 }),
+    });
+    renderApp("/");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Salir" }));
+    expect(await screen.findByText("No se pudo cerrar la sesión")).toBeInTheDocument();
+    down = false;
+    await user.click(screen.getByRole("button", { name: "Salir" }));
+    expect(await screen.findByRole("button", { name: "Entrar" })).toBeInTheDocument();
+  });
 });
 
 describe("permisos en la interfaz", () => {
@@ -180,6 +195,36 @@ describe("editor de flujos", () => {
     expect(await screen.findByText("Otra persona guardó cambios")).toBeInTheDocument();
     // Se envió la revisión que se estaba editando: el servidor puede detectar el conflicto.
     expect(api.calls.some((c) => c.method === "PUT")).toBe(true);
+  });
+
+  it("un fallo al refrescar no borra lo que se está escribiendo", async () => {
+    let down = false;
+    loggedInAs(ADMIN_ME, {
+      [`GET /api/v1/workflows/${WF_ID}`]: () =>
+        down ? json({ title: "Servicio no disponible", status: 503 }, 503) : json(workflow(version({}))),
+    });
+    const { queryClient } = renderApp(`/workflows/${WF_ID}`);
+    const editor = await screen.findByLabelText("Definición del flujo");
+    const user = userEvent.setup();
+    await user.clear(editor);
+    await user.click(editor);
+    await user.paste('{"a": 1}');
+    down = true;
+    await queryClient.invalidateQueries({ queryKey: ["workflow", WF_ID], exact: true });
+    expect(await screen.findByText("Servicio no disponible")).toBeInTheDocument();
+    expect(screen.getByLabelText("Definición del flujo")).toHaveValue('{"a": 1}');
+  });
+
+  it("propone una entrada con el tipo de cada campo", async () => {
+    const inputs = ["string", "number", "integer", "boolean", "object", "array"].map((type) => ({
+      name: type, type, required: true, description: null,
+    }));
+    const published = version({ state: "published", definition: { ...DEFINITION, inputs } });
+    loggedInAs(ADMIN_ME, { [`GET /api/v1/workflows/${WF_ID}`]: () => json({ ...workflow(null), published }) });
+    renderApp(`/workflows/${WF_ID}`);
+    await userEvent.setup().click(await screen.findByRole("tab", { name: "Ejecutar" }));
+    const input = await screen.findByLabelText<HTMLTextAreaElement>(/Entrada/);
+    expect(JSON.parse(input.value)).toEqual({ string: "", number: 0, integer: 0, boolean: false, object: {}, array: [] });
   });
 });
 
@@ -317,6 +362,21 @@ describe("detalle de ejecución", () => {
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("podría repetir el efecto");
     expect(dialog).toHaveTextContent(`${RUN_ID}:charge`);
+  });
+
+  it("un fallo al refrescar no cierra el diálogo de resolver", async () => {
+    let down = false;
+    loggedInAs(ADMIN_ME, {
+      [`GET /api/v1/runs/${RUN_ID}`]: () =>
+        down ? json({ title: "Servicio no disponible", status: 503 }, 503) : json(run),
+    });
+    const { queryClient } = renderApp(`/runs/${RUN_ID}`);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Resolver" }));
+    await screen.findByRole("dialog");
+    down = true;
+    await queryClient.invalidateQueries({ queryKey: ["run", RUN_ID] });
+    expect(await screen.findByText("Servicio no disponible")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
   it("un viewer ve el error pero no puede resolver ni cancelar", async () => {
