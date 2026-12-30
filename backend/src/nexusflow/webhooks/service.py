@@ -232,8 +232,11 @@ async def receive(
     context: RequestContext,
 ) -> tuple[runs.CreatedRun, bool]:
     """Verifica la firma y crea la ejecución. Devuelve (ejecución, es_duplicado)."""
+    # `create_run` puede deshacer la transacción (duplicados simultáneos) y eso invalida
+    # `trigger`: su id se lee antes.
+    trigger_id = trigger.id
     try:
-        secret = decrypt_secret(cipher, trigger.id, TRIGGER_SECRET_SCOPE, trigger.secret_encrypted)
+        secret = decrypt_secret(cipher, trigger_id, TRIGGER_SECRET_SCOPE, trigger.secret_encrypted)
         timestamp = signing.verify(
             signature,
             secret,
@@ -241,7 +244,7 @@ async def receive(
             tolerance_seconds=settings.webhook_signature_tolerance_seconds,
         )
     except (signing.SignatureError, CredentialDecryptionError) as exc:
-        logger.warning("webhook_signature_rejected", trigger_id=str(trigger.id), reason=str(exc))
+        logger.warning("webhook_signature_rejected", trigger_id=str(trigger_id), reason=str(exc))
         raise UnauthorizedError("Firma del webhook no válida o caducada.") from exc
 
     try:
@@ -261,7 +264,7 @@ async def receive(
         session,
         settings,
         workflow_id=trigger.workflow_id,
-        data=RunCreate(input=payload, idempotency_key=f"wh:{trigger.id.hex[:12]}:{key}"),
+        data=RunCreate(input=payload, idempotency_key=f"wh:{trigger_id.hex[:12]}:{key}"),
         actor_id=None,
         trigger_type="webhook",
         context=context,
@@ -269,7 +272,7 @@ async def receive(
     )
     await session.execute(
         update(WebhookTrigger)
-        .where(WebhookTrigger.id == trigger.id)
+        .where(WebhookTrigger.id == trigger_id)
         .values(last_received_at=utcnow())
     )
     await session.commit()

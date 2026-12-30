@@ -26,6 +26,7 @@ import sys
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
+import nexusflow.db.models  # noqa: F401  # registra todas las tablas (claves foráneas)
 from nexusflow.audit.service import AuditAction, RequestContext, record
 from nexusflow.auth.models import User
 from nexusflow.auth.passwords import hash_password
@@ -97,7 +98,7 @@ async def rotate_credentials() -> int:
             count = await rotate_all(session, cipher)
     finally:
         await engine.dispose()
-    print(f"Credenciales recifradas con la clave {cipher.primary_fingerprint}: {count}")
+    print(f"Secretos recifrados con la clave {cipher.primary_fingerprint}: {count}")
     return 0
 
 
@@ -176,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     admin = sub.add_parser("create-admin", help="Crea un usuario administrador")
     admin.add_argument("--email", required=True)
     sub.add_parser("generate-key", help="Genera una clave Fernet para cifrar credenciales")
-    sub.add_parser("rotate-credentials", help="Recifra las credenciales con la clave principal")
+    sub.add_parser("rotate-credentials", help="Recifra credenciales y secretos de webhooks")
     export = sub.add_parser("export-openapi", help="Escribe el esquema OpenAPI en un archivo")
     export.add_argument("-o", "--output", default="openapi.json")
     seed = sub.add_parser("seed-demo", help="Crea datos de demostración (idempotente)")

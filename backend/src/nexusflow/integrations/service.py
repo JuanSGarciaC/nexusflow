@@ -26,6 +26,7 @@ from nexusflow.integrations.schemas import (
     CredentialSecretUpdate,
     CredentialUpdate,
 )
+from nexusflow.webhooks.models import WebhookSubscription, WebhookTrigger
 
 logger = get_logger(__name__)
 
@@ -227,10 +228,20 @@ async def delete_credential(
 
 
 async def rotate_all(session: AsyncSession, cipher: CredentialCipher) -> int:
-    """Vuelve a cifrar todos los secretos con la clave principal (rotación de claves)."""
-    rows = list(await session.scalars(select(Credential).with_for_update()))
-    for credential in rows:
-        credential.secret_encrypted = cipher.rotate(credential.secret_encrypted)
+    """Vuelve a cifrar todos los secretos con la clave principal (rotación de claves).
+
+    Incluye los de los webhooks, que usan el mismo cifrado: si se dejaran fuera, al retirar
+    la clave antigua dejarían de funcionar.
+    """
+    credentials = list(await session.scalars(select(Credential).with_for_update()))
+    rows: list[Credential | WebhookTrigger | WebhookSubscription] = [
+        *credentials,
+        *await session.scalars(select(WebhookTrigger).with_for_update()),
+        *await session.scalars(select(WebhookSubscription).with_for_update()),
+    ]
+    for row in rows:
+        row.secret_encrypted = cipher.rotate(row.secret_encrypted)
+    for credential in credentials:
         credential.key_fingerprint = cipher.primary_fingerprint
     await session.commit()
     return len(rows)

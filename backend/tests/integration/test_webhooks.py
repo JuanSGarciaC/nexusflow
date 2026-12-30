@@ -10,20 +10,29 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from nexusflow.audit.service import RequestContext
 from nexusflow.auth.models import User
 from nexusflow.auth.permissions import Role
+from nexusflow.engine import service as runs
 from nexusflow.engine.dispatch import DELIVER_WEBHOOK_TASK, RecordingDispatcher
 from nexusflow.engine.models import RunStatus, WorkflowRun
 from nexusflow.integrations.crypto import CredentialCipher
+from nexusflow.integrations.service import rotate_all
 from nexusflow.main import create_app
 from nexusflow.webhooks import service as webhooks
 from nexusflow.webhooks import signing
-from nexusflow.webhooks.models import DeliveryStatus, WebhookDelivery
-from nexusflow.webhooks.schemas import SubscriptionCreate
+from nexusflow.webhooks.delivery import SUBSCRIPTION_SECRET_SCOPE
+from nexusflow.webhooks.models import (
+    DeliveryStatus,
+    WebhookDelivery,
+    WebhookSubscription,
+    WebhookTrigger,
+)
+from nexusflow.webhooks.schemas import SubscriptionCreate, TriggerCreate
 from tests.conftest import TEST_FERNET_KEY
 from tests.integration.conftest import (
     create_user,
@@ -173,6 +182,28 @@ def test_duplicate_events_do_not_create_new_runs(api: TestClient, editor: dict[s
     assert b.json()["duplicate"] is True
     assert a.json()["run_id"] == b.json()["run_id"]
     assert len(fetch_all("SELECT id FROM workflow_runs")) == 2
+
+
+def test_simultaneous_duplicate_returns_the_winning_run(
+    api: TestClient, editor: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trigger = _trigger(api, editor)
+    first = _send(api, trigger, {"order_id": "A-1"}, event_id="evt_race")
+
+    # La segunda petición no ve la ejecución al buscarla y choca con ella al insertar, como
+    # cuando las dos llegan a la vez.
+    real_replay = runs._replay
+    seen: list[str] = []
+
+    async def late_replay(session: Any, workflow_id: Any, key: str, digest: str) -> Any:
+        seen.append(key)
+        return None if len(seen) == 1 else await real_replay(session, workflow_id, key, digest)
+
+    monkeypatch.setattr(runs, "_replay", late_replay)
+    second = _send(api, trigger, {"order_id": "A-1"}, event_id="evt_race")
+    assert len(seen) == 2
+    assert second.status_code == 200, second.text
+    assert second.json() == {"run_id": first.json()["run_id"], "duplicate": True}
 
 
 def test_rejected_signatures(api: TestClient, editor: dict[str, str]) -> None:
@@ -389,3 +420,62 @@ async def test_sweep_recovers_lost_deliveries(h: Harness, partner_url: str) -> N
     await h.drain()
     [delivery] = await _deliveries(h)
     assert delivery.status == DeliveryStatus.DELIVERED
+
+
+async def test_sweep_dead_letters_a_delivery_without_attempts_left(
+    h: Harness, partner_url: str
+) -> None:
+    # Una entrega que siempre tumba al worker no se recupera sin fin: respeta el máximo.
+    sid = await _subscribe(h, f"{partner_url}/receiver", ["run.failed"])
+    async with h.sessions() as s:
+        await webhooks.ping(s, sid)
+    await h.sql(
+        "UPDATE webhook_deliveries SET status = 'delivering', attempt_count = max_attempts, "
+        "lease_expires_at = now() - interval '1 second'"
+    )
+    assert await h.deliverer.sweep() == (0, 1)
+    [delivery] = await _deliveries(h)
+    assert delivery.status == DeliveryStatus.DEAD
+
+
+async def test_max_attempts_comes_from_the_settings(partner_url: str) -> None:
+    STATE.reset()
+    STATE.receiver_failures = 1
+    settings = integration_settings(
+        egress_allow_http=True,
+        egress_allowed_private_hosts=["127.0.0.1"],
+        webhook_delivery_max_attempts=1,
+    )
+    async with engine_harness(settings) as h:
+        sid = await _subscribe(h, f"{partner_url}/receiver", ["run.failed"])
+        async with h.sessions() as s:
+            item = await webhooks.ping(s, sid)
+        assert await h.deliverer.deliver(item.step_run_id) == "dead"
+
+
+async def test_key_rotation_also_reencrypts_webhook_secrets(h: Harness, partner_url: str) -> None:
+    sid = await _subscribe(h, f"{partner_url}/receiver", ["run.failed"])
+    wid = await h.publish(DEFINITION)
+    old = CredentialCipher(TEST_FERNET_KEY)
+    new_key = Fernet.generate_key().decode()
+    async with h.sessions() as s:
+        actor = await s.get(User, h.actor_id)
+        assert actor is not None
+        trigger, secret = await webhooks.create_trigger(
+            s, old, actor, wid, TriggerCreate(name="erp"), RequestContext()
+        )
+        assert await rotate_all(s, CredentialCipher(f"{new_key},{TEST_FERNET_KEY}")) == 2
+
+    # Retirada la clave antigua, los dos secretos se siguen leyendo.
+    only_new = CredentialCipher(new_key)
+    async with h.sessions() as s:
+        stored_trigger = await s.get(WebhookTrigger, trigger.id)
+        stored_sub = await s.get(WebhookSubscription, sid)
+        assert stored_trigger is not None
+        assert stored_sub is not None
+        assert only_new.decrypt(
+            trigger.id, webhooks.TRIGGER_SECRET_SCOPE, stored_trigger.secret_encrypted
+        ) == {"secret": secret}
+        assert only_new.decrypt(sid, SUBSCRIPTION_SECRET_SCOPE, stored_sub.secret_encrypted) == {
+            "secret": RECEIVER_SECRET
+        }
