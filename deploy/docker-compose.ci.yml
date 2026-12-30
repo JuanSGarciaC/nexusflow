@@ -1,0 +1,8 @@
+# Solo para el CI, encima del override de producción: publica Caddy en 127.0.0.1.
+# Algunos runners de GitHub traen un proceso propio (outbound-proxy) escuchando en 127.0.0.2:443,
+# y publicar 443 en todas las interfaces falla entonces con «address already in use».
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
