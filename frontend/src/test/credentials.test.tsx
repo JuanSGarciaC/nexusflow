@@ -100,8 +100,9 @@ describe("credenciales", () => {
     await fill(user, within(dialog).getByLabelText(/^Token/), SECRET);
 
     await user.click(within(dialog).getByLabelText("Tipo"));
-    // En jsdom la lista desplegable de Mantine no cuenta como accesible: se busca con hidden.
-    await user.click(await screen.findByRole("option", { name: "API key en cabecera", hidden: true }));
+    // jsdom no calcula posiciones y Mantine deja la lista oculta por CSS, así que la opción no
+    // tiene nombre accesible: se busca por su texto. En un navegador real lo cubren los E2E.
+    await user.click(await screen.findByText("API key en cabecera"));
     await fill(user, within(dialog).getByLabelText(/^Cabecera/), "X-Api-Key");
     await fill(user, within(dialog).getByLabelText(/^Valor/), "otro-valor");
     await user.type(within(dialog).getByLabelText(/Hosts permitidos/), "api.erp.example{Enter}");
