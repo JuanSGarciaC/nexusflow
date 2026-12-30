@@ -134,16 +134,18 @@ async def update_schedule(
     for key, value in changes.items():
         setattr(schedule, key, value)
     # Cualquier cambio de horario o la reactivación recalculan el próximo disparo desde ahora.
-    if schedule.is_active:
-        if "cron_expression" in changes or "timezone" in changes or schedule.next_run_at is None:
-            try:
-                schedule.next_run_at = next_fire(
-                    schedule.cron_expression, schedule.timezone, utcnow()
-                )
-            except InvalidScheduleError as exc:
-                await session.rollback()
-                raise InvalidScheduleRequestError(str(exc)) from exc
-    else:
+    # En pausa también se calcula si cambia el horario: es lo que valida la expresión.
+    if (
+        "cron_expression" in changes
+        or "timezone" in changes
+        or (schedule.is_active and schedule.next_run_at is None)
+    ):
+        try:
+            schedule.next_run_at = next_fire(schedule.cron_expression, schedule.timezone, utcnow())
+        except InvalidScheduleError as exc:
+            await session.rollback()
+            raise InvalidScheduleRequestError(str(exc)) from exc
+    if not schedule.is_active:
         schedule.next_run_at = None
     _audit(
         session, ScheduleAction.UPDATED, actor, context, schedule_id, {"changed": sorted(changes)}

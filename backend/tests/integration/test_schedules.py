@@ -155,6 +155,12 @@ def test_pause_resume_update_and_delete(api: TestClient, editor: dict[str, str])
         == "*/5 * * * *"
     )  # el intento fallido no cambió nada
 
+    # En pausa se valida igual: si no, quedaría guardada una expresión que nunca podrá activarse.
+    api.patch(url, json={"is_active": False}, headers=editor)
+    for invalid in ({"cron_expression": "nope nope"}, {"timezone": "Mars/Base"}):
+        assert api.patch(url, json=invalid, headers=editor).status_code == 422
+    assert api.patch(url, json={"is_active": True}, headers=editor).status_code == 200
+
     assert api.delete(url, headers=editor).status_code == 204
     assert api.delete(url, headers=editor).status_code == 404
 

@@ -48,6 +48,20 @@ def test_daylight_saving_overlap_fires_once() -> None:
 
 
 @pytest.mark.parametrize(
+    ("expression", "timezone", "after", "expected"),
+    [
+        # Dentro de la hora repetida, las 02:30 (o la 01:30 en Nueva York) ya pasaron.
+        ("30 2 * * *", "Europe/Madrid", utc(2026, 10, 25, 1, 5), utc(2026, 10, 26, 1, 30)),
+        ("30 1 * * *", "America/New_York", utc(2026, 11, 1, 6, 5), utc(2026, 11, 2, 6, 30)),
+    ],
+)
+def test_next_fire_is_never_in_the_past_during_the_repeated_hour(
+    expression: str, timezone: str, after: datetime, expected: datetime
+) -> None:
+    assert next_fire(expression, timezone, after) == expected
+
+
+@pytest.mark.parametrize(
     "expression",
     ["", "* * * *", "* * * * * *", "61 * * * *", "abc * * * *", "0 0 31 2 *", "x" * 200],
 )
