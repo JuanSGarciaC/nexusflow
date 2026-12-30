@@ -143,6 +143,9 @@ class WebhookDeliverer:
                 await session.commit()
                 logger.error("webhook_secret_unreadable", subscription_id=str(subscription.id))
                 return None
+            if delivery.attempt_count == 0:
+                # Quien crea la entrega (el hook del outbox) no tiene acceso a la configuración.
+                delivery.max_attempts = self._settings.webhook_delivery_max_attempts
             delivery.status = DeliveryStatus.DELIVERING
             delivery.attempt_count += 1
             delivery.lease_expires_at = now + timedelta(
@@ -215,8 +218,12 @@ class WebhookDeliverer:
             )
             for delivery in stuck:
                 # Webhooks son at-least-once: reintentar tras un worker caído es seguro.
-                delivery.status = DeliveryStatus.RETRY_SCHEDULED
-                delivery.next_attempt_at = now
+                if delivery.attempt_count >= delivery.max_attempts:
+                    delivery.status = DeliveryStatus.DEAD
+                    logger.warning("webhook_dead_lettered", delivery_id=str(delivery.id))
+                else:
+                    delivery.status = DeliveryStatus.RETRY_SCHEDULED
+                    delivery.next_attempt_at = now
                 delivery.lease_expires_at = None
                 delivery.last_error = "worker_lost"
                 recovered += 1
