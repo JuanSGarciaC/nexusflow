@@ -1,6 +1,7 @@
 import { AppShell, Burger, Button, Group, Loader, NavLink, Stack, Text, Title } from "@mantine/core";
 import { Suspense } from "react";
 import { useDisclosure } from "@mantine/hooks";
+import { notifications } from "@mantine/notifications";
 import {
   IconChartBar,
   IconHistory,
@@ -13,6 +14,7 @@ import {
 } from "@tabler/icons-react";
 import { NavLink as RouterLink, Outlet, useLocation } from "react-router";
 
+import { describeError } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
 
 const NAV = [
@@ -30,6 +32,10 @@ export function AppLayout() {
   const { state, logout, can } = useAuth();
   const location = useLocation();
   const user = state.status === "authenticated" ? state.user : null;
+  const leave = () =>
+    logout().catch((error: unknown) =>
+      notifications.show({ color: "red", title: "No se pudo cerrar la sesión", message: describeError(error) }),
+    );
 
   return (
     <AppShell header={{ height: 56 }} navbar={{ width: 230, breakpoint: "sm", collapsed: { mobile: !opened } }} padding="lg">
@@ -44,7 +50,7 @@ export function AppLayout() {
               <Text size="sm" c="dimmed" visibleFrom="xs">
                 {user.email} · {user.role}
               </Text>
-              <Button variant="subtle" size="xs" leftSection={<IconLogout size={16} />} onClick={() => void logout()}>
+              <Button variant="subtle" size="xs" leftSection={<IconLogout size={16} />} onClick={() => void leave()}>
                 Salir
               </Button>
             </Group>

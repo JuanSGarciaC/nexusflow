@@ -197,10 +197,12 @@ function VersionsTab({ workflowId }: { workflowId: string }) {
   );
 }
 
+const EMPTY_INPUT = { string: "", number: 0, integer: 0, boolean: false, object: {}, array: [] };
+
 function RunTab({ wf }: { wf: Detail }) {
   const navigate = useNavigate();
   const inputs = wf.published?.definition.inputs ?? [];
-  const [text, setText] = useState(pretty(Object.fromEntries(inputs.map((i) => [i.name, i.type === "number" ? 0 : ""]))));
+  const [text, setText] = useState(pretty(Object.fromEntries(inputs.map((i) => [i.name, EMPTY_INPUT[i.type]]))));
   const [key, setKey] = useState("");
   const parsed = parseJson(text);
   const run = useMutation({
@@ -251,8 +253,8 @@ export function WorkflowDetailPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["workflow", workflowId] }),
   });
 
-  if (wf.error) return <ErrorAlert error={wf.error} />;
-  if (!wf.data) return <Skeleton h={400} />;
+  // Con datos ya cargados, un fallo al refrescar no quita la página: se perdería lo escrito.
+  if (!wf.data) return wf.error ? <ErrorAlert error={wf.error} /> : <Skeleton h={400} />;
   const w = wf.data;
   const canWrite = can("workflows:write") && w.status === "active";
 
@@ -272,7 +274,7 @@ export function WorkflowDetailPage() {
           </>
         }
       />
-      <ErrorAlert error={archive.error} />
+      <ErrorAlert error={archive.error ?? wf.error} />
       <Tabs defaultValue="definition" keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="definition">Definición</Tabs.Tab>
