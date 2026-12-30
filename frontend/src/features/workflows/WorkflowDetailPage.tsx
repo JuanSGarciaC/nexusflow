@@ -44,15 +44,34 @@ function useCanvasTriggers(wf: Detail): CanvasTrigger[] {
   );
 }
 
+const revisionOf = (wf: Detail) => `${wf.draft?.id}:${wf.draft?.revision}:${wf.published?.version}`;
+const definitionText = (wf: Detail) => {
+  const base = wf.draft ?? wf.published;
+  return base ? pretty(base.definition) : "";
+};
+
 function DefinitionTab({ wf, canWrite }: { wf: Detail; canWrite: boolean }) {
   const queryClient = useQueryClient();
   const triggers = useCanvasTriggers(wf);
-  const draft = wf.draft;
-  const base = draft ?? wf.published;
-  const [text, setText] = useState(base ? pretty(base.definition) : "");
+  // Lo que se está editando. `wf` se refresca solo y puede traer la revisión de otra persona.
+  const [editing, setEditing] = useState(wf);
+  const [latest, setLatest] = useState(wf);
+  const draft = editing.draft;
+  const [text, setText] = useState(definitionText(wf));
   const [issues, setIssues] = useState<Schemas["ValidationIssue"][] | undefined>(draft?.issues);
 
   const parsed = parseJson(text);
+  const dirty = text !== definitionText(editing);
+  const load = (next: Detail) => {
+    setEditing(next);
+    setText(definitionText(next));
+    setIssues(next.draft?.issues);
+  };
+  if (wf !== latest) {
+    setLatest(wf);
+    // Sin cambios propios se sigue al servidor; con ellos decide la persona (aviso de abajo).
+    if (!dirty && revisionOf(wf) !== revisionOf(editing)) load(wf);
+  }
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["workflow", wf.id] });
 
   const save = useMutation({
@@ -63,10 +82,19 @@ function DefinitionTab({ wf, canWrite }: { wf: Detail; canWrite: boolean }) {
           body: { definition, expected_revision: draft?.revision ?? null },
         }),
       ),
-    onSuccess: async (saved) => {
+    onMutate: () => text,
+    onSuccess: async (saved, _definition, sentText) => {
+      const next = { ...wf, draft: saved };
+      queryClient.setQueryData(["workflow", wf.id], next);
+      setEditing(next);
+      // Lo escrito mientras se guardaba se conserva.
+      setText((current) => (current === sentText ? definitionText(next) : current));
       setIssues(saved.issues);
       notifications.show({ color: "green", message: `Borrador v${saved.version} guardado (revisión ${saved.revision})` });
       await refresh();
+    },
+    onError: (error) => {
+      if (isConflict(error)) void refresh();
     },
   });
   const publish = useMutation({
@@ -81,14 +109,21 @@ function DefinitionTab({ wf, canWrite }: { wf: Detail; canWrite: boolean }) {
       notifications.show({ color: "green", message: `Versión ${version.version} publicada` });
       await refresh();
     },
+    onError: (error) => {
+      if (isConflict(error)) void refresh();
+    },
   });
   const validate = useMutation({
     mutationFn: (definition: DefinitionIn) => unwrap(api.POST("/api/v1/workflows/validate", { body: { definition } })),
     onSuccess: (r) => setIssues(r.issues),
   });
 
-  const dirty = base ? text !== pretty(base.definition) : true;
-  const conflict = isConflict(save.error) || isConflict(publish.error);
+  const conflict = dirty && !save.isPending && !publish.isPending && revisionOf(wf) !== revisionOf(editing);
+  const resolveConflict = (resolve: (next: Detail) => void) => {
+    resolve(wf);
+    save.reset();
+    publish.reset();
+  };
 
   return (
     <Stack>
@@ -97,17 +132,24 @@ function DefinitionTab({ wf, canWrite }: { wf: Detail; canWrite: boolean }) {
           <Badge variant="light">Borrador v{draft.version} · revisión {draft.revision}</Badge>
         ) : (
           <Badge variant="light" color="green">
-            Mostrando la versión publicada v{wf.published?.version}
+            Mostrando la versión publicada v{editing.published?.version}
           </Badge>
         )}
         {draft && dirty && <Badge color="yellow">Cambios sin guardar</Badge>}
       </Group>
       {conflict && (
         <Alert color="orange" title="Otra persona guardó cambios">
-          Tu copia está desactualizada. Recarga para ver la revisión actual antes de volver a guardar.
-          <Button size="xs" mt="xs" variant="light" onClick={() => void refresh()}>
-            Recargar
-          </Button>
+          <Text size="sm">
+            Lo que has escrito sigue aquí, sin guardar. Si conservas tu texto, al guardarlo sustituirá al de la otra persona.
+          </Text>
+          <Group gap="xs" mt="xs">
+            <Button size="xs" variant="light" onClick={() => resolveConflict(setEditing)}>
+              Conservar mi texto
+            </Button>
+            <Button size="xs" variant="light" color="red" onClick={() => resolveConflict(load)}>
+              Descartarlo y cargar la revisión actual
+            </Button>
+          </Group>
         </Alert>
       )}
       <DefinitionPreview text={text} triggers={triggers} height={380} />
@@ -286,9 +328,7 @@ export function WorkflowDetailPage() {
           {w.published && <Tabs.Tab value="published">Publicada</Tabs.Tab>}
         </Tabs.List>
         <Tabs.Panel value="definition">
-          {/* La key remonta el editor cuando cambia la revisión del servidor (tras guardar o
-              publicar): así no hace falta sincronizar estado con un efecto. */}
-          <DefinitionTab key={`${w.draft?.id ?? "none"}:${w.draft?.revision ?? 0}:${w.published?.version ?? 0}`} wf={w} canWrite={canWrite} />
+          <DefinitionTab key={w.id} wf={w} canWrite={canWrite} />
         </Tabs.Panel>
         <Tabs.Panel value="versions">
           <VersionsTab workflowId={w.id} />

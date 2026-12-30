@@ -4,10 +4,13 @@ import { IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { api, unwrap } from "../../api/client";
+import { api, unwrap, type Schemas } from "../../api/client";
+import { ConfirmModal } from "../../components/ConfirmModal";
 import { ErrorAlert } from "../../components/ErrorAlert";
 import { formatDate } from "../../lib/format";
 import { parseJson } from "./templates";
+
+type Schedule = Schemas["ScheduleView"];
 
 const PRESETS = [
   { value: "*/15 * * * *", label: "Cada 15 minutos" },
@@ -68,6 +71,7 @@ function CreateSchedule({ workflowId, onDone }: { workflowId: string; onDone: ()
 export function SchedulesTab({ workflowId, canRun }: { workflowId: string; canRun: boolean }) {
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<Schedule | null>(null);
   const key = ["workflow", workflowId, "schedules"];
   const list = useQuery({
     queryKey: key,
@@ -81,7 +85,10 @@ export function SchedulesTab({ workflowId, canRun }: { workflowId: string; canRu
   });
   const remove = useMutation({
     mutationFn: (id: string) => unwrap(api.DELETE("/api/v1/schedules/{schedule_id}", { params: { path: { schedule_id: id } } })),
-    onSuccess: refresh,
+    onSuccess: () => {
+      setDeleting(null);
+      return refresh();
+    },
   });
 
   if (creating) {
@@ -97,7 +104,7 @@ export function SchedulesTab({ workflowId, canRun }: { workflowId: string; canRu
   }
   return (
     <Stack>
-      <ErrorAlert error={list.error ?? toggle.error ?? remove.error} />
+      <ErrorAlert error={list.error ?? toggle.error} />
       {!canRun && <Alert color="yellow">El flujo está archivado: no se puede programar.</Alert>}
       <Group justify="space-between">
         <Text size="sm" c="dimmed">
@@ -151,8 +158,10 @@ export function SchedulesTab({ workflowId, canRun }: { workflowId: string; canRu
                     color="red"
                     size="xs"
                     aria-label={`Eliminar ${s.name}`}
-                    loading={remove.isPending && remove.variables === s.id}
-                    onClick={() => remove.mutate(s.id)}
+                    onClick={() => {
+                      remove.reset();
+                      setDeleting(s);
+                    }}
                   >
                     <IconTrash size={16} />
                   </Button>
@@ -162,6 +171,20 @@ export function SchedulesTab({ workflowId, canRun }: { workflowId: string; canRu
           </Table.Tbody>
         </Table>
       )}
+
+      <ConfirmModal
+        opened={deleting !== null}
+        title="Eliminar programación"
+        confirmLabel="Eliminar"
+        loading={remove.isPending}
+        error={remove.error}
+        onConfirm={() => deleting && remove.mutate(deleting.id)}
+        onClose={() => setDeleting(null)}
+      >
+        <Text size="sm">
+          <strong>{deleting?.name}</strong> dejará de lanzar el flujo y no se puede recuperar. Para detenerla un tiempo, desactívala.
+        </Text>
+      </ConfirmModal>
     </Stack>
   );
 }

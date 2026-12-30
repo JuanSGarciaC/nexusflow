@@ -177,11 +177,18 @@ describe("editor de flujos", () => {
     expect(screen.getByRole("button", { name: "Publicar v2" })).toBeDisabled();
   });
 
-  it("si otra persona guardó antes (409) avisa en lugar de sobrescribir", async () => {
-    const api = loggedInAs(ADMIN_ME, {
-      [`GET /api/v1/workflows/${WF_ID}`]: () => json(workflow(version({}))),
-      [`PUT /api/v1/workflows/${WF_ID}/draft`]: () =>
-        json({ title: "Conflicto", status: 409, detail: "El borrador cambió (revisión 4)" }, 409),
+  const THEIRS = { ...DEFINITION, start: "b", steps: [{ id: "b", type: "transform", config: { output: {} } }] };
+
+  it("si otra persona guardó antes (409) conserva lo escrito y deja guardarlo encima", async () => {
+    let theirs = false;
+    const sent: { expected_revision: number }[] = [];
+    loggedInAs(ADMIN_ME, {
+      [`GET /api/v1/workflows/${WF_ID}`]: () => json(workflow(version(theirs ? { revision: 4, definition: THEIRS } : {}))),
+      [`PUT /api/v1/workflows/${WF_ID}/draft`]: async (r) => {
+        sent.push((await r.json()) as { expected_revision: number });
+        theirs = true;
+        return json({ title: "Conflicto", status: 409, detail: "El borrador cambió (revisión 4)" }, 409);
+      },
     });
     renderApp(`/workflows/${WF_ID}`);
     const editor = await screen.findByLabelText("Definición del flujo");
@@ -193,8 +200,74 @@ describe("editor de flujos", () => {
     expect(await screen.findByText("Cambios sin guardar")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Guardar borrador" }));
     expect(await screen.findByText("Otra persona guardó cambios")).toBeInTheDocument();
-    // Se envió la revisión que se estaba editando: el servidor puede detectar el conflicto.
-    expect(api.calls.some((c) => c.method === "PUT")).toBe(true);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Definición del flujo").value).toContain("total");
+    await user.click(screen.getByRole("button", { name: "Conservar mi texto" }));
+    expect(screen.queryByText("Otra persona guardó cambios")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Guardar borrador" }));
+    // Primero la revisión que se editaba (el servidor detecta el conflicto); después, la que se decidió sustituir.
+    await waitFor(() => expect(sent.map((b) => b.expected_revision)).toEqual([3, 4]));
+    expect(sent[1]).toMatchObject({ definition: changed });
+  });
+
+  it("un refresco con cambios de otra persona no borra lo escrito; descartarlo carga su revisión", async () => {
+    let theirs = false;
+    loggedInAs(ADMIN_ME, {
+      [`GET /api/v1/workflows/${WF_ID}`]: () => json(workflow(version(theirs ? { revision: 4, definition: THEIRS } : {}))),
+    });
+    const { queryClient } = renderApp(`/workflows/${WF_ID}`);
+    const editor = await screen.findByLabelText("Definición del flujo");
+    const user = userEvent.setup();
+    await user.clear(editor);
+    await user.click(editor);
+    await user.paste('{"a": 1}');
+    theirs = true;
+    await queryClient.invalidateQueries({ queryKey: ["workflow", WF_ID], exact: true });
+    expect(await screen.findByText("Otra persona guardó cambios")).toBeInTheDocument();
+    expect(screen.getByLabelText("Definición del flujo")).toHaveValue('{"a": 1}');
+    await user.click(screen.getByRole("button", { name: "Descartarlo y cargar la revisión actual" }));
+    expect(screen.getByLabelText("Definición del flujo")).toHaveValue(JSON.stringify(THEIRS, null, 2));
+    expect(screen.getByText(/revisión 4/)).toBeInTheDocument();
+  });
+
+  it("sin cambios propios, el editor sigue a la revisión del servidor", async () => {
+    let theirs = false;
+    loggedInAs(ADMIN_ME, {
+      [`GET /api/v1/workflows/${WF_ID}`]: () => json(workflow(version(theirs ? { revision: 4, definition: THEIRS } : {}))),
+    });
+    const { queryClient } = renderApp(`/workflows/${WF_ID}`);
+    await screen.findByLabelText("Definición del flujo");
+    theirs = true;
+    await queryClient.invalidateQueries({ queryKey: ["workflow", WF_ID], exact: true });
+    await waitFor(() => expect(screen.getByLabelText("Definición del flujo")).toHaveValue(JSON.stringify(THEIRS, null, 2)));
+    expect(screen.queryByText("Otra persona guardó cambios")).not.toBeInTheDocument();
+  });
+
+  it("al guardar conserva lo que se escribió mientras tanto", async () => {
+    let release = () => {};
+    let current = version({});
+    const mine = { ...DEFINITION, steps: [{ id: "a", type: "transform", config: { output: { total: 1 } } }] };
+    loggedInAs(ADMIN_ME, {
+      [`GET /api/v1/workflows/${WF_ID}`]: () => json(workflow(current)),
+      [`PUT /api/v1/workflows/${WF_ID}/draft`]: async () => {
+        await new Promise<void>((resolve) => (release = resolve));
+        current = version({ revision: 4, definition: mine });
+        return json(current);
+      },
+    });
+    renderApp(`/workflows/${WF_ID}`);
+    const editor = await screen.findByLabelText("Definición del flujo");
+    const user = userEvent.setup();
+    await user.clear(editor);
+    await user.click(editor);
+    await user.paste(JSON.stringify(mine));
+    await user.click(screen.getByRole("button", { name: "Guardar borrador" }));
+    await user.clear(editor);
+    await user.click(editor);
+    await user.paste('{"b": 2}');
+    release();
+    expect(await screen.findByText(/revisión 4/)).toBeInTheDocument();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Definición del flujo").value.replace(/\s/g, "")).toBe('{"b":2}');
+    expect(screen.queryByText("Otra persona guardó cambios")).not.toBeInTheDocument();
   });
 
   it("un fallo al refrescar no borra lo que se está escribiendo", async () => {
@@ -261,6 +334,22 @@ describe("programaciones", () => {
     expect(screen.getByText("Falta la entrada obligatoria region")).toBeInTheDocument();
     await user.click(screen.getByRole("switch", { name: "Activar Cierre diario" }));
     await waitFor(() => expect(api.calls.some((c) => c.method === "PATCH")).toBe(true));
+  });
+
+  it("eliminar pide confirmación", async () => {
+    const api = loggedInAs(ADMIN_ME, {
+      [`GET /api/v1/workflows/${WF_ID}`]: () => json(published),
+      [`GET /api/v1/workflows/${WF_ID}/schedules`]: () => json([schedule()]),
+      [`DELETE /api/v1/schedules/${SCHEDULE_ID}`]: () => new Response(null, { status: 204 }),
+    });
+    renderApp(`/workflows/${WF_ID}`);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Programaciones" }));
+    await user.click(await screen.findByRole("button", { name: "Eliminar Cierre diario" }));
+    const dialog = await screen.findByRole("dialog", { name: "Eliminar programación" });
+    expect(api.calls.some((c) => c.method === "DELETE")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Eliminar" }));
+    await waitFor(() => expect(api.calls.some((c) => c.method === "DELETE")).toBe(true));
   });
 
   it("envía la expresión cron y la zona horaria al crear", async () => {

@@ -113,7 +113,7 @@ Está lista para GitHub Pages (rutas relativas, capturas copiadas en `site/img/`
 | Sistemas distribuidos | Celery con entrega *at-least-once*, reclamo atómico en PostgreSQL, lease y barrido de recuperación, pruebas con un worker real |
 | Operación | Logs JSON con `request_id`, health checks *liveness* / *readiness*, Docker no-root |
 | Frontend | React 19 + TypeScript estricto + Mantine, **cliente tipado generado desde OpenAPI** (el CI falla si el contrato se desincroniza), sesión en memoria + cookie HttpOnly con renovación serializada, CSP sin scripts inline |
-| Calidad | Ruff, mypy `strict`, ESLint; 404 pruebas de backend (88 % de cobertura con ramas, mínimo 85 % en CI) contra PostgreSQL y Redis reales, 101 de frontend y 8 E2E; CI con auditoría de dependencias y escaneo de secretos |
+| Calidad | Ruff, mypy `strict`, ESLint; 404 pruebas de backend (88 % de cobertura con ramas, mínimo 85 % en CI) contra PostgreSQL y Redis reales, 105 de frontend y 8 E2E; CI con auditoría de dependencias y escaneo de secretos |
 
 ## Arquitectura
 
