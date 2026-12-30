@@ -34,9 +34,13 @@ def next_fire(expression: str, timezone: str, after: datetime) -> datetime:
         raise InvalidScheduleError("La expresión cron debe tener exactamente 5 campos.")
     zone = _zone(timezone)
     try:
-        iterator = CronSim(expression, after.astimezone(zone))
-        return next(iterator).astimezone(UTC)
+        for local in CronSim(expression, after.astimezone(zone)):
+            fire = local.astimezone(UTC)
+            # Si `after` cae en la hora repetida de otoño, cronsim puede devolver la primera
+            # pasada de esa hora, que ya ocurrió: solo vale un instante posterior.
+            if fire > after:
+                return fire
     except CronSimError as exc:
         raise InvalidScheduleError(f"Expresión cron no válida: {expression!r}.") from exc
-    except StopIteration as exc:  # p. ej. 31 de febrero: nunca ocurre
-        raise InvalidScheduleError("La expresión cron nunca se cumple.") from exc
+    # p. ej. 31 de febrero: nunca ocurre
+    raise InvalidScheduleError("La expresión cron nunca se cumple.")
