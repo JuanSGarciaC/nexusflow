@@ -50,6 +50,10 @@ STRICT = EgressPolicy()
         "https://169.254.169.254/latest/meta-data/",  # metadatos cloud
         "https://[::1]/",
         "https://[::ffff:127.0.0.1]/",  # IPv4 encapsulada en IPv6
+        "https://[64:ff9b::7f00:1]/",  # 127.0.0.1 a través de NAT64
+        "https://[64:ff9b::a9fe:a9fe]/",  # metadatos cloud a través de NAT64
+        "https://[fec0::1]/",  # red local IPv6 (obsoleta)
+        "https://[::7f00:1]/",  # IPv4 compatible (obsoleta)
         "https://100.64.0.1/",  # CGNAT
         "https://0.0.0.0/",
         "https://localhost/",
@@ -62,9 +66,13 @@ async def test_private_destinations_blocked(url: str) -> None:
     assert exc_info.value.error_class == "egress_blocked"
 
 
-async def test_public_ip_allowed() -> None:
-    ip = await resolve_destination(httpx.URL("https://93.184.216.34/"), STRICT)
-    assert str(ip) == "93.184.216.34"
+@pytest.mark.parametrize(
+    "address",
+    ["93.184.216.34", "2606:4700:4700::1111", "64:ff9b::5db8:d822"],  # la última, vía NAT64
+)
+async def test_public_ip_allowed(address: str) -> None:
+    host = f"[{address}]" if ":" in address else address
+    assert str(await resolve_destination(httpx.URL(f"https://{host}/"), STRICT)) == address
 
 
 @pytest.mark.parametrize(

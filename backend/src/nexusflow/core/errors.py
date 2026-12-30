@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from nexusflow.core.logging import get_logger
@@ -158,6 +159,23 @@ async def _validation_error_handler(request: Request, exc: Exception) -> JSONRes
     )
 
 
+async def _unstorable_data_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Texto o números que PostgreSQL no puede guardar (NUL, NaN, sustitutos Unicode sueltos)."""
+    # Clase 22 de SQLSTATE: «data exception». El resto de errores de base de datos sigue siendo 500.
+    if isinstance(exc, DBAPIError) and not (getattr(exc.orig, "sqlstate", "") or "").startswith(
+        "22"
+    ):
+        raise exc
+    logger.warning("unstorable_data", path=request.url.path, error_type=type(exc).__name__)
+    return problem_response(
+        request,
+        status=422,
+        code="validation-error",
+        title="Los datos enviados no son válidos",
+        detail="Contienen caracteres o números que no se pueden guardar.",
+    )
+
+
 async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.exception("unhandled_error", path=request.url.path, error_type=type(exc).__name__)
     return problem_response(
@@ -173,4 +191,6 @@ def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AppError, _app_error_handler)
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    app.add_exception_handler(DBAPIError, _unstorable_data_handler)
+    app.add_exception_handler(UnicodeEncodeError, _unstorable_data_handler)
     app.add_exception_handler(Exception, _unhandled_error_handler)

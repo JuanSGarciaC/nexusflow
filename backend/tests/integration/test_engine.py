@@ -570,3 +570,14 @@ async def test_run_deadline_is_set(h: Harness) -> None:
     expected = run.created_at + timedelta(hours=h.settings.run_max_duration_hours)
     assert abs((run.deadline_at - expected).total_seconds()) < 1
     assert run.deadline_at > utcnow()
+
+
+async def test_response_that_postgres_cannot_store_does_not_block_the_step(
+    h: Harness, partner_url: str
+) -> None:
+    wid = await h.publish(single(http_step("call", f"{partner_url}/odd-json")))
+    run_id = await h.start(wid)
+    assert await h.drain() == ["succeeded"]
+    output = (await h.steps(run_id))["call"].output
+    assert output is not None
+    assert output["body"] == {"nota": "a\ufffdb"}

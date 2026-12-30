@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import math
 import socket
 from dataclasses import dataclass, field
 from datetime import UTC
@@ -42,6 +43,9 @@ from nexusflow.db.types import utcnow
 _KEPT_RESPONSE_HEADERS = frozenset(
     {"content-type", "location", "etag", "retry-after", "x-request-id", "idempotency-key"}
 )
+
+_IPV6_PUBLIC = ipaddress.IPv6Network("2000::/3")  # el único rango IPv6 asignado a Internet
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 
 
 class FailureKind(StrEnum):
@@ -79,8 +83,13 @@ class EgressPolicy:
 
 
 def _ip_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped  # ::ffff:127.0.0.1 es 127.0.0.1
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped  # ::ffff:127.0.0.1 es 127.0.0.1
+        elif ip in _NAT64:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)  # 64:ff9b::7f00:1 también
+        elif ip not in _IPV6_PUBLIC:
+            return False
     return ip.is_global and not ip.is_multicast
 
 
@@ -147,15 +156,30 @@ def parse_retry_after(value: str | None) -> float | None:
     return max(0.0, (when - utcnow()).total_seconds())
 
 
+def _storable(value: Any) -> Any:
+    """Adapta lo que PostgreSQL no puede guardar en JSONB: cambia NUL y sustitutos Unicode
+    sueltos por U+FFFD y rechaza los números no finitos. Sin esto, el paso no se registra."""
+    if isinstance(value, str):
+        clean = value.replace("\x00", "\ufffd")
+        return clean.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(value, dict):
+        return {_storable(k): _storable(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_storable(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Número no finito")
+    return value
+
+
 def _decode_body(raw: bytes, content_type: str) -> Any:
     if not raw:
         return None
     if "json" in content_type:
         try:
-            return json.loads(raw)
-        except ValueError:
+            return _storable(json.loads(raw))
+        except (ValueError, RecursionError):
             pass
-    return raw.decode("utf-8", errors="replace")
+    return _storable(raw.decode("utf-8", errors="replace"))
 
 
 async def send_request(
@@ -183,6 +207,9 @@ async def send_request(
         ip = await resolve_destination(target, policy)
         ip_host = f"[{ip}]" if isinstance(ip, ipaddress.IPv6Address) else str(ip)
         pinned = target.copy_with(host=ip_host)
+        if params:
+            # Se suma a la query de la URL: el argumento `params` de httpx la sustituiría.
+            pinned = pinned.copy_merge_params(params)
         request_headers = {**headers, "Host": target.netloc.decode("ascii")}
         extensions: dict[str, Any] = {}
         if target.scheme == "https":
@@ -191,7 +218,6 @@ async def send_request(
             method,
             pinned,
             headers=request_headers,
-            params=params or None,
             json=json_body
             if content is None and method != "GET" and json_body is not None
             else None,
@@ -239,7 +265,19 @@ async def send_request(
         raise OutboundHttpError(
             FailureKind.UNKNOWN, "connection_lost", "La conexión se cortó durante la petición"
         ) from exc
-    except (httpx.UnsupportedProtocol, httpx.InvalidURL, httpx.LocalProtocolError) as exc:
+    except httpx.DecodingError as exc:
+        raise OutboundHttpError(
+            FailureKind.UNKNOWN, "invalid_response", "No se pudo descomprimir la respuesta"
+        ) from exc
+    except (httpx.LocalProtocolError, UnicodeEncodeError) as exc:
+        # Mensaje fijo: el de la excepción incluye el valor de la cabecera, que puede ser una
+        # credencial, y el error del paso lo lee cualquiera con runs:read.
+        raise OutboundHttpError(
+            FailureKind.PERMANENT,
+            "invalid_request",
+            "La petición tiene caracteres que no se pueden enviar (revisa cabeceras y credencial)",
+        ) from exc
+    except (httpx.UnsupportedProtocol, httpx.InvalidURL) as exc:
         raise OutboundHttpError(FailureKind.PERMANENT, "invalid_request", str(exc)) from exc
 
 

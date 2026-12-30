@@ -189,3 +189,27 @@ def test_run_creation_is_rate_limited_per_user(dispatcher: RecordingDispatcher) 
         # El límite es por usuario: otro operador no se ve afectado.
         op2 = login_headers(api, "op2@example.com")
         assert api.post(url, json={"input": {"amount": 1}}, headers=op2).status_code == 202
+
+
+@pytest.mark.parametrize("raw", [r'"a\u0000b"', r'"\ud800"', "NaN", "1e999"])
+def test_input_that_postgres_cannot_store_is_a_422(
+    api: TestClient, users: dict[str, dict[str, str]], raw: str
+) -> None:
+    definition = {**DEFINITION, "inputs": [{"name": "amount", "type": "string"}]}
+    if not raw.startswith('"'):
+        definition = DEFINITION
+    wid = api.post(
+        "/api/v1/workflows",
+        json={"name": "raros", "definition": definition},
+        headers=users["editor"],
+    ).json()["id"]
+    api.post(
+        f"/api/v1/workflows/{wid}/publish", json={"expected_revision": 1}, headers=users["editor"]
+    )
+    response = api.post(
+        f"/api/v1/workflows/{wid}/runs",
+        content=f'{{"input":{{"amount":{raw}}}}}',
+        headers={**users["operator"], "Content-Type": "application/json"},
+    )
+    assert response.status_code == 422, response.text
+    assert response.headers["content-type"].startswith("application/problem+json")
